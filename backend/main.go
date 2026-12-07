@@ -14,6 +14,7 @@ import (
 	"github.com/incidrthreat/goshorten/backend/gateway"
 	"github.com/incidrthreat/goshorten/backend/mail"
 	pb "github.com/incidrthreat/goshorten/backend/pb"
+	"github.com/incidrthreat/goshorten/backend/ratelimit"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/incidrthreat/goshorten/backend/config"
@@ -167,10 +168,24 @@ func main() {
 	})
 
 	// Register Auth service
+	// Login throttling, shared across replicas via Redis.
+	perIP, perAcct, windowMin := conf.RateLimit.LoginLimits()
+	loginLimiter := &ratelimit.LoginLimiter{
+		Store:         &ratelimit.RedisStore{Client: redisClient, Prefix: "goshorten:rl:"},
+		MaxPerIP:      int64(perIP),
+		MaxPerAccount: int64(perAcct),
+		Window:        time.Duration(windowMin) * time.Minute,
+		OnError: func(err error) {
+			log.Warn("Rate limit", "store error (failing open)", err)
+		},
+	}
+	log.Info("Rate limit", "login failures per IP", perIP, "per account", perAcct, "window minutes", windowMin)
+
 	pb.RegisterAuthServer(gs, &shortener.AuthServer{
-		AuthStore: authStore,
-		JWTMgr:    jwtMgr,
-		OIDCMgr:   oidcMgr,
+		AuthStore:    authStore,
+		JWTMgr:       jwtMgr,
+		OIDCMgr:      oidcMgr,
+		LoginLimiter: loginLimiter,
 	})
 
 	// --- Cancellable root context (drives gateway shutdown) ---

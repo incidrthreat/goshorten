@@ -425,9 +425,9 @@ func (h *AdminHandler) handleInviteAccept(w http.ResponseWriter, r *http.Request
 
 	// Authenticated path: the Bearer identity must match the invited email.
 	if hdr := r.Header.Get("Authorization"); strings.HasPrefix(hdr, "Bearer ") {
-		claims, verr := h.JWTMgr.Verify(strings.TrimPrefix(hdr, "Bearer "))
+		claims, verr := h.verifyBearer(r.Context(), strings.TrimPrefix(hdr, "Bearer "))
 		if verr != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": verr.Error()})
 			return
 		}
 		if _, err := h.AuthStore.AcceptInvitation(r.Context(), token, claims.UserID, claims.Email); err != nil {
@@ -540,7 +540,9 @@ func (h *AdminHandler) invitationRow(inv *auth.Invitation, includeURL bool) invi
 	}
 	// The accept URL is only surfaced to managers (create/resend responses) so they
 	// can copy a link when SMTP is not configured.
-	if includeURL {
+	// Only the hash is stored, so the plaintext token (and therefore a link) is
+	// available only right after create/resend.
+	if includeURL && inv.Token != "" {
 		row.AcceptURL = h.inviteAcceptURL(inv.Token)
 	}
 	return row

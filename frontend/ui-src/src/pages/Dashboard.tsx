@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { urls, admin } from '../api/client'
 import { useAuth } from '../hooks/useAuth'
+import { safeHref } from '../utils/safeHref'
 import {
   Search,
   ExternalLink,
@@ -210,7 +211,7 @@ export default function Dashboard() {
                     </td>
                     <td className="px-4 py-3 max-w-xs">
                       <a
-                        href={item.longUrl}
+                        href={safeHref(item.longUrl)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 truncate block"

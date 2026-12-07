@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 
 	pb "github.com/incidrthreat/goshorten/frontend/pb"
@@ -28,10 +27,11 @@ func (app *App) GetURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prefix := regexp.MustCompile(`^https?://`)
-	redirectURL := resp.LongUrl
-	if !prefix.MatchString(redirectURL) {
-		redirectURL = "http://" + redirectURL
+	redirectURL, ok := safeRedirectTarget(resp.LongUrl)
+	if !ok {
+		q := url.Values{"code": {code}}
+		http.Redirect(w, r, "/expired?"+q.Encode(), http.StatusTemporaryRedirect)
+		return
 	}
 
 	// Use the redirect type from the stored URL (default 302)
@@ -64,4 +64,27 @@ func extractIP(r *http.Request) string {
 		host = host[:idx]
 	}
 	return host
+}
+
+// safeRedirectTarget returns the URL to send in the Location header. Only
+// http(s) targets are allowed; a bare host is treated as http for links stored
+// before the backend normalised schemes. Anything else (javascript:, data:,
+// file:, ...) is refused, which guards rows created before the backend began
+// rejecting those schemes.
+func safeRedirectTarget(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", false
+	}
+	return u.String(), true
 }

@@ -52,15 +52,39 @@ type MailConf struct {
 	From     string `json:"from"`     // From address
 }
 
+// RateLimitConf - login throttling. Zero values fall back to the defaults below;
+// a negative max disables that limit.
+type RateLimitConf struct {
+	LoginMaxFailuresPerIP      int `json:"login_max_failures_per_ip"`      // default 20
+	LoginMaxFailuresPerAccount int `json:"login_max_failures_per_account"` // default 10
+	LoginWindowMinutes         int `json:"login_window_minutes"`           // default 15
+}
+
+// LoginLimits returns the effective (perIP, perAccount, windowMinutes).
+func (r RateLimitConf) LoginLimits() (int, int, int) {
+	perIP, perAcct, window := r.LoginMaxFailuresPerIP, r.LoginMaxFailuresPerAccount, r.LoginWindowMinutes
+	if perIP == 0 {
+		perIP = 20
+	}
+	if perAcct == 0 {
+		perAcct = 10
+	}
+	if window <= 0 {
+		window = 15
+	}
+	return perIP, perAcct, window
+}
+
 // Configuration - the server config
 type Configuration struct {
-	ListenInterface string       `json:"listen_interface"`
-	Redis           RedisConf    `json:"redis_conf"`
-	Postgres        PostgresConf `json:"postgres_conf"`
-	Auth            AuthConf     `json:"auth_conf"`
-	Gateway         GatewayConf  `json:"gateway_conf"`
-	Mail            MailConf     `json:"mail_conf"`
-	GRPCHost        string       `json:"grpc_host"`
+	ListenInterface string        `json:"listen_interface"`
+	Redis           RedisConf     `json:"redis_conf"`
+	Postgres        PostgresConf  `json:"postgres_conf"`
+	Auth            AuthConf      `json:"auth_conf"`
+	Gateway         GatewayConf   `json:"gateway_conf"`
+	Mail            MailConf      `json:"mail_conf"`
+	RateLimit       RateLimitConf `json:"rate_limit_conf"`
+	GRPCHost        string        `json:"grpc_host"`
 	// AppBaseURL is the public origin used to build invite accept links
 	// (e.g. https://links.example.com). Falls back to a relative path when empty.
 	AppBaseURL string `json:"app_base_url"`
