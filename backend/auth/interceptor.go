@@ -216,17 +216,6 @@ func WorkspaceRoleFromContext(ctx context.Context) string {
 	return role
 }
 
-// isWriteMethod reports whether a gRPC method mutates tenant data. Used to gate
-// viewer (read-only) memberships.
-func isWriteMethod(method string) bool {
-	for _, verb := range []string{"Create", "Update", "Delete", "Rename", "Revoke", "Roll", "Assign"} {
-		if strings.Contains(method, verb) {
-			return true
-		}
-	}
-	return false
-}
-
 func hasScope(keyScopes, required string) bool {
 	if required == "" {
 		return true
@@ -237,18 +226,4 @@ func hasScope(keyScopes, required string) bool {
 		}
 	}
 	return false
-}
-
-func methodToScope(method string) string {
-	switch {
-	case strings.Contains(method, "Create"), strings.Contains(method, "Update"), strings.Contains(method, "Delete"):
-		return "urls:write"
-	case strings.Contains(method, "Get"), strings.Contains(method, "List"), strings.Contains(method, "Stats"),
-		strings.Contains(method, "Visit"):
-		return "urls:read"
-	case strings.Contains(method, "APIKey"):
-		return "keys:manage"
-	default:
-		return ""
-	}
 }
