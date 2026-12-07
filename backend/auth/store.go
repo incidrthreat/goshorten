@@ -254,10 +254,56 @@ func (s *AuthStore) UpdateUser(ctx context.Context, userID int64, params UpdateU
 		strings.Join(setClauses, ", "), idx)
 	args = append(args, userID)
 
-	if _, err := s.Pool.Exec(ctx, query, args...); err != nil {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("update user: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock the row and read the current role/active flag so we can tell whether
+	// this update changes the user's privileges.
+	var oldRole string
+	var oldActive bool
+	if err := tx.QueryRow(ctx,
+		`SELECT role, is_active FROM users WHERE id = $1 FOR UPDATE`, userID,
+	).Scan(&oldRole, &oldActive); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("update user: load: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, query, args...); err != nil {
 		return nil, fmt.Errorf("update user: %w", err)
 	}
+
+	// A role change or deactivation must take effect immediately: JWTs carry the
+	// role, so revoke every live session and force a fresh sign-in.
+	if sessionsInvalidatedBy(oldRole, oldActive, params) {
+		if _, err := tx.Exec(ctx,
+			`UPDATE sessions SET revoked = TRUE WHERE user_id = $1 AND NOT revoked`,
+			userID); err != nil {
+			return nil, fmt.Errorf("update user: revoke sessions: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("update user: commit: %w", err)
+	}
 	return s.GetUserByID(ctx, userID)
+}
+
+// sessionsInvalidatedBy reports whether applying params to a user whose current
+// state is (oldRole, oldActive) changes their privileges enough that existing
+// sessions must be revoked: any platform-role change, or deactivation.
+func sessionsInvalidatedBy(oldRole string, oldActive bool, params UpdateUserParams) bool {
+	if params.Role != nil && *params.Role != oldRole {
+		return true
+	}
+	if params.IsActive != nil && !*params.IsActive && oldActive {
+		return true
+	}
+	return false
 }
 
 // ListUsers returns a paginated list of users with optional search.

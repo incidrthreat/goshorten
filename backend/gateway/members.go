@@ -425,9 +425,9 @@ func (h *AdminHandler) handleInviteAccept(w http.ResponseWriter, r *http.Request
 
 	// Authenticated path: the Bearer identity must match the invited email.
 	if hdr := r.Header.Get("Authorization"); strings.HasPrefix(hdr, "Bearer ") {
-		claims, verr := h.JWTMgr.Verify(strings.TrimPrefix(hdr, "Bearer "))
+		claims, verr := h.verifyBearer(r.Context(), strings.TrimPrefix(hdr, "Bearer "))
 		if verr != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": verr.Error()})
 			return
 		}
 		if _, err := h.AuthStore.AcceptInvitation(r.Context(), token, claims.UserID, claims.Email); err != nil {

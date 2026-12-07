@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -48,12 +50,30 @@ func (h *AdminHandler) requireAuth(w http.ResponseWriter, r *http.Request) *auth
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return nil
 	}
-	claims, err := h.JWTMgr.Verify(strings.TrimPrefix(hdr, "Bearer "))
+	claims, err := h.verifyBearer(r.Context(), strings.TrimPrefix(hdr, "Bearer "))
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 		return nil
 	}
 	return claims
+}
+
+// verifyBearer checks a JWT's signature and expiry and, like the gRPC
+// interceptor, that its session has not been revoked. Without the session
+// check a demoted or deactivated user could keep using the REST endpoints
+// until the token expired.
+func (h *AdminHandler) verifyBearer(ctx context.Context, token string) (*auth.Claims, error) {
+	claims, err := h.JWTMgr.Verify(token)
+	if err != nil {
+		return nil, errors.New("invalid token")
+	}
+	if jti := claims.RegisteredClaims.ID; jti != "" {
+		ok, err := h.AuthStore.ValidateSession(ctx, jti)
+		if err != nil || !ok {
+			return nil, errors.New("session expired or revoked")
+		}
+	}
+	return claims, nil
 }
 
 // requireAdmin verifies the token and that the caller is an admin.
