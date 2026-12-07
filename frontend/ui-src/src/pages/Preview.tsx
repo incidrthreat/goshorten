@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
+import { safeHref } from '../utils/safeHref'
 
 const API_BASE = '/api/v1'
 
@@ -146,7 +147,7 @@ export default function Preview() {
 
           <div className="pt-2 flex gap-3">
             <a
-              href={data.longUrl.startsWith('http') ? data.longUrl : `http://${data.longUrl}`}
+              href={safeHref(data.longUrl)}
               rel="noopener noreferrer"
               className="flex-1 text-center px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition font-medium"
             >

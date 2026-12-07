@@ -23,6 +23,12 @@ func NormalizeURL(rawURL string) (string, error) {
 		return "", errInvalidURL
 	}
 
+	// Only web URLs may be redirect targets. url.Parse lowercases the scheme,
+	// so this also rejects javascript:, data:, file:, ftp:, etc.
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", errInvalidURL
+	}
+
 	if u.Host == "" {
 		return "", errInvalidURL
 	}

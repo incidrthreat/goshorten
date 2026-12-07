@@ -15,6 +15,7 @@ import {
   Cell,
 } from 'recharts'
 import { ArrowLeft, ExternalLink, Copy, QrCode } from 'lucide-react'
+import { safeHref } from '../utils/safeHref'
 
 const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16']
 
@@ -112,7 +113,7 @@ export default function URLDetail() {
         <div className="flex-1 min-w-0">
           <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100 font-mono">/{code}</h2>
           <a
-            href={urlData.longUrl as string}
+            href={safeHref(urlData.longUrl as string)}
             target="_blank"
             rel="noopener noreferrer"
             className="text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 truncate block"
