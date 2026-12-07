@@ -16,6 +16,26 @@ jobs:
       run:
         working-directory: backend
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # Non-superuser role so the RLS backstop (migration 000008) is enforced and
+      # TestRowLevelSecurity runs instead of self-skipping.
+      GOSHORTEN_TEST_DSN: postgres://goshorten_app:goshorten_app@localhost:5432/goshorten_test?sslmode=disable
+
     steps:
       - uses: actions/checkout@v4
 
@@ -39,9 +59,26 @@ jobs:
         if: github.event_name == 'release'
         run: CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=$APP_VERSION" -o /dev/null .
 
+      - name: Create non-superuser test role
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE goshorten_app LOGIN PASSWORD 'goshorten_app' NOSUPERUSER NOBYPASSRLS" \
+            -c "CREATE DATABASE goshorten_test OWNER goshorten_app"
+
       - name: Test
-        if: github.event_name == 'release'
-        run: go test ./...
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./... 2>&1 | tee test.log
+
+      - name: Require integration tests to run
+        run: |
+          if grep -q -- '--- SKIP' test.log; then
+            grep -B1 -A2 -- '--- SKIP' test.log
+            echo "::error::Integration tests skipped; they must run against Postgres in CI"
+            exit 1
+          fi
 
       - name: Docker build
         if: github.event_name == 'release'
@@ -82,7 +119,6 @@ jobs:
         run: CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=$APP_VERSION" -o /dev/null ./cmd/...
 
       - name: Test
-        if: github.event_name == 'release'
         run: go test ./...
 
       - name: Docker build
