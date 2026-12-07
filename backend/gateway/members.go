@@ -540,7 +540,9 @@ func (h *AdminHandler) invitationRow(inv *auth.Invitation, includeURL bool) invi
 	}
 	// The accept URL is only surfaced to managers (create/resend responses) so they
 	// can copy a link when SMTP is not configured.
-	if includeURL {
+	// Only the hash is stored, so the plaintext token (and therefore a link) is
+	// available only right after create/resend.
+	if includeURL && inv.Token != "" {
 		row.AcceptURL = h.inviteAcceptURL(inv.Token)
 	}
 	return row

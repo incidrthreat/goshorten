@@ -27,22 +27,24 @@ type Invitation struct {
 	WorkspaceID int64
 	Email       string
 	Role        string
-	Token       string
-	InvitedBy   *int64
-	Status      string
-	ExpiresAt   time.Time
-	CreatedAt   time.Time
-	AcceptedAt  *time.Time
+	// Token is the plaintext accept token. Only the SHA-256 hash is stored, so
+	// Token is set only on the invitation returned by Create/ResendInvitation.
+	Token      string
+	InvitedBy  *int64
+	Status     string
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
+	AcceptedAt *time.Time
 	// Joined for display.
 	WorkspaceName  string
 	InvitedByEmail string
 }
 
-const invitationColumns = `id, workspace_id, email, role, token, invited_by, status, expires_at, created_at, accepted_at`
+const invitationColumns = `id, workspace_id, email, role, invited_by, status, expires_at, created_at, accepted_at`
 
 func scanInvitation(row pgx.Row) (*Invitation, error) {
 	inv := &Invitation{}
-	err := row.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.Token,
+	err := row.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role,
 		&inv.InvitedBy, &inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt)
 	if err != nil {
 		return nil, err
@@ -94,13 +96,14 @@ func (s *AuthStore) CreateInvitation(ctx context.Context, workspaceID int64, ema
 	}
 
 	inv, err := scanInvitation(s.Pool.QueryRow(ctx,
-		`INSERT INTO invitations (workspace_id, email, role, token, invited_by, expires_at)
+		`INSERT INTO invitations (workspace_id, email, role, token_hash, invited_by, expires_at)
 		 VALUES ($1, $2, $3, $4, $5, $6)
 		 RETURNING `+invitationColumns,
-		workspaceID, email, role, token, invitedBy, expiresAt))
+		workspaceID, email, role, HashInviteToken(token), invitedBy, expiresAt))
 	if err != nil {
 		return nil, fmt.Errorf("create invitation: %w", err)
 	}
+	inv.Token = token
 	return inv, nil
 }
 
@@ -125,7 +128,7 @@ func (s *AuthStore) ListInvitations(ctx context.Context, workspaceID int64, pend
 	var invites []Invitation
 	for rows.Next() {
 		var inv Invitation
-		if err := rows.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.Token,
+		if err := rows.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role,
 			&inv.InvitedBy, &inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt,
 			&inv.InvitedByEmail); err != nil {
 			return nil, err
@@ -143,8 +146,8 @@ func (s *AuthStore) GetInvitationByToken(ctx context.Context, token string) (*In
 	err := s.Pool.QueryRow(ctx,
 		`SELECT `+prefixColumns("i", invitationColumns)+`, w.name
 		 FROM invitations i JOIN workspaces w ON w.id = i.workspace_id
-		 WHERE i.token = $1`, token,
-	).Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.Token, &inv.InvitedBy,
+		 WHERE i.token_hash = $1`, HashInviteToken(token),
+	).Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.InvitedBy,
 		&inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt, &inv.WorkspaceName)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -179,8 +182,8 @@ func (s *AuthStore) AcceptInvitation(ctx context.Context, token string, userID i
 
 	inv := &Invitation{}
 	err = tx.QueryRow(ctx,
-		`SELECT `+invitationColumns+` FROM invitations WHERE token = $1 FOR UPDATE`, token,
-	).Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.Token, &inv.InvitedBy,
+		`SELECT `+invitationColumns+` FROM invitations WHERE token_hash = $1 FOR UPDATE`, HashInviteToken(token),
+	).Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.InvitedBy,
 		&inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -227,16 +230,17 @@ func (s *AuthStore) ResendInvitation(ctx context.Context, workspaceID, inviteID 
 	}
 	inv, err := scanInvitation(s.Pool.QueryRow(ctx,
 		`UPDATE invitations
-		 SET token = $1, expires_at = $2, status = 'pending', created_at = NOW()
+		 SET token_hash = $1, expires_at = $2, status = 'pending', created_at = NOW()
 		 WHERE id = $3 AND workspace_id = $4 AND status IN ('pending', 'expired')
 		 RETURNING `+invitationColumns,
-		token, time.Now().Add(InviteTTL), inviteID, workspaceID))
+		HashInviteToken(token), time.Now().Add(InviteTTL), inviteID, workspaceID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errors.New("invitation not found or not resendable")
 		}
 		return nil, fmt.Errorf("resend invitation: %w", err)
 	}
+	inv.Token = token
 	return inv, nil
 }
 
@@ -265,6 +269,11 @@ func (s *AuthStore) SweepExpiredInvitations(ctx context.Context) (int64, error) 
 		return 0, fmt.Errorf("sweep expired invitations: %w", err)
 	}
 	return result.RowsAffected(), nil
+}
+
+// HashInviteToken returns the SHA-256 hex digest stored for an invite token.
+func HashInviteToken(token string) string {
+	return HashAPIKey(token)
 }
 
 // prefixColumns rewrites a comma-separated column list to be table-qualified,
