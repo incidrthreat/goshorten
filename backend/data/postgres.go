@@ -311,7 +311,7 @@ func (p *PostgresStore) insertURL(q pgxQuerier, code string, params URLCreatePar
 	err := q.QueryRow(context.Background(),
 		`INSERT INTO urls (code, long_url, title, expires_at, max_visits, redirect_type, is_crawlable, domain, created_by, workspace_id)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		 RETURNING id, code, long_url, title, created_at, expires_at, is_active, max_visits, redirect_type, is_crawlable, domain, created_by, workspace_id`,
+		 RETURNING id, code, long_url, COALESCE(title, ''), created_at, expires_at, is_active, max_visits, redirect_type, is_crawlable, domain, created_by, workspace_id`,
 		code, params.LongURL, nullIfEmpty(params.Title), expiresAt,
 		params.MaxVisits, redirectType, params.IsCrawlable, params.Domain, params.UserID, params.WorkspaceID,
 	).Scan(&rec.ID, &rec.Code, &rec.LongURL, &rec.Title, &rec.CreatedAt, &rec.ExpiresAt,
