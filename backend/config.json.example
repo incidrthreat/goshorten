@@ -26,6 +26,11 @@
         "password": "",
         "from": "no-reply@goshorten.local"
     },
+    "rate_limit_conf": {
+        "login_max_failures_per_ip": 20,
+        "login_max_failures_per_account": 10,
+        "login_window_minutes": 15
+    },
     "app_base_url": "",
     "grpc_host": ":9000"
 }

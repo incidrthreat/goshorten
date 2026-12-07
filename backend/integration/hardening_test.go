@@ -7,6 +7,11 @@ import (
 	"time"
 
 	"github.com/incidrthreat/goshorten/backend/auth"
+	pb "github.com/incidrthreat/goshorten/backend/pb"
+	"github.com/incidrthreat/goshorten/backend/ratelimit"
+	"github.com/incidrthreat/goshorten/backend/shortener"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TestRoleChangeRevokesSessions verifies that demoting or deactivating a user
@@ -135,5 +140,65 @@ func TestInvitationTokenStoredHashed(t *testing.T) {
 	}
 	if _, err := authStore.GetInvitationByToken(ctx, resent.Token); err != nil {
 		t.Fatalf("new token rejected: %v", err)
+	}
+}
+
+// TestLoginRateLimit verifies failed logins are throttled per account, that the
+// refusal maps to ResourceExhausted, and that a disabled account is only
+// reported after the correct password.
+func TestLoginRateLimit(t *testing.T) {
+	pgStore, authStore, _ := setup(t)
+	defer pgStore.Pool.Close()
+	ctx := context.Background()
+
+	email := fmt.Sprintf("ratelimit-%d@example.com", time.Now().UnixNano())
+	hash, err := auth.HashPassword("correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := authStore.CreateUser(ctx, email, "RL", "user", &hash, nil, nil)
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	srv := &shortener.AuthServer{
+		AuthStore: authStore,
+		JWTMgr:    auth.NewJWTManager("test-secret", 1),
+		LoginLimiter: &ratelimit.LoginLimiter{
+			Store: ratelimit.NewMemoryStore(), MaxPerIP: 100, MaxPerAccount: 3, Window: time.Minute,
+		},
+	}
+	login := func(pw string) error {
+		_, err := srv.Login(ctx, &pb.LoginRequest{Email: email, Password: pw})
+		return err
+	}
+
+	for i := 0; i < 3; i++ {
+		if code := status.Code(login("wrong")); code != codes.Unauthenticated {
+			t.Fatalf("attempt %d: code %v, want Unauthenticated", i, code)
+		}
+	}
+	// Locked now, even with the right password.
+	if code := status.Code(login("correct horse")); code != codes.ResourceExhausted {
+		t.Fatalf("after 3 failures: code %v, want ResourceExhausted", code)
+	}
+
+	// Unknown accounts are throttled too and give the same error as a bad password.
+	ghost := fmt.Sprintf("ghost-%d@example.com", time.Now().UnixNano())
+	if _, err := srv.Login(ctx, &pb.LoginRequest{Email: ghost, Password: "x"}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("unknown account: %v, want Unauthenticated", err)
+	}
+
+	// Fresh limiter: disabled account is revealed only with the right password.
+	srv.LoginLimiter = &ratelimit.LoginLimiter{Store: ratelimit.NewMemoryStore(), MaxPerIP: 100, MaxPerAccount: 3, Window: time.Minute}
+	inactive := false
+	if _, err := authStore.UpdateUser(ctx, u.ID, auth.UpdateUserParams{IsActive: &inactive}); err != nil {
+		t.Fatalf("deactivate: %v", err)
+	}
+	if code := status.Code(login("wrong")); code != codes.Unauthenticated {
+		t.Fatalf("disabled + wrong password: code %v, want Unauthenticated", code)
+	}
+	if code := status.Code(login("correct horse")); code != codes.PermissionDenied {
+		t.Fatalf("disabled + right password: code %v, want PermissionDenied", code)
 	}
 }

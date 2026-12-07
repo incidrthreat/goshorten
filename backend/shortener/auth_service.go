@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/incidrthreat/goshorten/backend/auth"
 	pb "github.com/incidrthreat/goshorten/backend/pb"
+	"github.com/incidrthreat/goshorten/backend/ratelimit"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -22,28 +24,47 @@ type AuthServer struct {
 	AuthStore *auth.AuthStore
 	JWTMgr    *auth.JWTManager
 	OIDCMgr   *auth.OIDCManager
+	// LoginLimiter throttles failed password logins. Nil disables throttling.
+	LoginLimiter *ratelimit.LoginLimiter
 }
 
 // Login authenticates with email/password (break-glass admin or local accounts).
+// Failed attempts are throttled per client IP and per account (LoginLimiter).
 func (s *AuthServer) Login(ctx context.Context, req *pb.LoginRequest) (*pb.LoginResponse, error) {
 	if req.GetEmail() == "" || req.GetPassword() == "" {
 		return nil, status.Error(codes.InvalidArgument, "email and password required")
 	}
 
-	user, err := s.AuthStore.GetUserByEmail(ctx, req.GetEmail())
+	ip, ua := clientIP(ctx), clientUA(ctx)
+	email := req.GetEmail()
+
+	if err := s.LoginLimiter.Check(ctx, ip, email); err != nil {
+		return nil, tooManyAttempts(err)
+	}
+
+	user, err := s.AuthStore.GetUserByEmail(ctx, email)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "authentication failed")
 	}
 	if user == nil || user.PasswordHash == nil {
+		// Spend the same bcrypt time as a real check so response timing does not
+		// reveal whether the account exists.
+		auth.CheckPassword(req.GetPassword(), dummyPasswordHash)
+		s.LoginLimiter.Failure(ctx, ip, email)
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
-	}
-	if !user.IsActive {
-		return nil, status.Error(codes.PermissionDenied, "account disabled")
 	}
 
 	if !auth.CheckPassword(req.GetPassword(), *user.PasswordHash) {
-		s.AuthStore.LogSignIn(ctx, &user.ID, clientIP(ctx), clientUA(ctx), false)
+		s.AuthStore.LogSignIn(ctx, &user.ID, ip, ua, false)
+		s.LoginLimiter.Failure(ctx, ip, email)
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
+	}
+	s.LoginLimiter.Success(ctx, email)
+
+	// Checked only after the password, so a guesser cannot learn which
+	// accounts are disabled.
+	if !user.IsActive {
+		return nil, status.Error(codes.PermissionDenied, "account disabled")
 	}
 
 	token, jti, err := s.JWTMgr.Generate(user.ID, user.Email, user.Role)
@@ -52,7 +73,6 @@ func (s *AuthServer) Login(ctx context.Context, req *pb.LoginRequest) (*pb.Login
 	}
 
 	expiry := time.Now().Add(time.Duration(s.JWTMgr.ExpiryHr) * time.Hour)
-	ip, ua := clientIP(ctx), clientUA(ctx)
 	_ = s.AuthStore.CreateSession(ctx, jti, user.ID, ip, ua, sessionLabel(ua), expiry)
 	s.AuthStore.LogSignIn(ctx, &user.ID, ip, ua, true)
 
@@ -60,6 +80,28 @@ func (s *AuthServer) Login(ctx context.Context, req *pb.LoginRequest) (*pb.Login
 		Token: token,
 		User:  userToProto(user),
 	}, nil
+}
+
+// dummyPasswordHash is a bcrypt hash (same cost as real ones) compared against
+// when the account does not exist, to keep login timing uniform.
+var dummyPasswordHash = func() string {
+	h, err := auth.HashPassword("goshorten-timing-equaliser")
+	if err != nil {
+		panic(err)
+	}
+	return h
+}()
+
+// tooManyAttempts maps a limiter refusal to a gRPC status (HTTP 429 via the
+// gateway) with a human-readable wait time.
+func tooManyAttempts(err error) error {
+	var le *ratelimit.LimitedError
+	if errors.As(err, &le) && le.RetryAfter > 0 {
+		mins := int(math.Ceil(le.RetryAfter.Minutes()))
+		return status.Errorf(codes.ResourceExhausted,
+			"too many failed sign-in attempts; try again in %d minute(s)", mins)
+	}
+	return status.Error(codes.ResourceExhausted, "too many failed sign-in attempts; try again later")
 }
 
 // OIDCAuthURL returns the authorization URL for a given OIDC provider.
